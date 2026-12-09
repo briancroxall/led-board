@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Door Sign</title>
+<style>
+  :root {
+    --bg: #f5f4f1; --card: #ffffff; --ink: #1d1d1f; --muted: #6e6e73; --line: #e3e1dc;
+    --accent: #2f5fd0; --accent-ink: #fff; --ok: #1f9d55; --warn: #c27c0e; --bad: #c0392b;
+    --radius: 12px;
+    --c-red: #e5484d; --c-green: #30a46c; --c-blue: #3e63dd; --c-yellow: #e2b203;
+    --c-cyan: #05a2c2; --c-magenta: #d23197; --c-white: #8b8d98;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121214; --card: #1c1c1f; --ink: #ececf0; --muted: #9a9aa3; --line: #2c2c31;
+            --accent: #6d8ef0; --c-white: #d0d0d6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 18px; margin-bottom: 18px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+  button, select, input[type=text], input[type=time], input[type=number] {
+    font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.ghost { background: transparent; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 4px 10px;
+          border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+
+  /* now showing */
+  .now { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: center; }
+  .led { display: block; image-rendering: pixelated; background: #080808; border-radius: 8px;
+         padding: 8px; max-width: 100%; }
+  .now .led { width: 496px; }
+  .now .title { font-size: 20px; font-weight: 600; }
+  @media (max-width: 760px) { .now { grid-template-columns: 1fr; } .now .led { width: 100%; } }
+
+  /* quick status */
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .chip { border-radius: 999px; padding: 4px 12px; font-size: 13px; }
+  .chip[aria-pressed=true] { background: var(--ink); color: var(--card); border-color: var(--ink); }
+  .quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .qbtn { display: flex; flex-direction: column; gap: 6px; align-items: stretch; text-align: left;
+          padding: 8px; }
+  .qbtn img { width: 100%; padding: 4px; }
+  .qbtn.active { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .custom { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .custom .led { width: 496px; }
+  @media (max-width: 760px) { .custom .led { width: 100%; } }
+
+  /* week view */
+  .week { display: grid; grid-template-columns: 38px 1fr; row-gap: 4px; margin-bottom: 14px; }
+  .week .lab { font-size: 12px; color: var(--muted); align-self: center; }
+  .bar { position: relative; height: 22px; background: var(--bg); border-radius: 5px; overflow: hidden; }
+  .blk { position: absolute; top: 0; bottom: 0; border-radius: 4px; opacity: .85; font-size: 11px;
+         color: #fff; padding: 3px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nowline { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+  .hours { position: relative; height: 16px; font-size: 11px; color: var(--muted); }
+  .hours span { position: absolute; transform: translateX(-50%); }
+
+  /* rules */
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 6px 4px; border-top: 1px solid var(--line); text-align: left; vertical-align: middle; }
+  th { font-size: 12px; font-weight: 600; color: var(--muted); border-top: none; }
+  .days { display: inline-flex; gap: 2px; }
+  .days button { width: 28px; padding: 4px 0; font-size: 12px; border-radius: 6px; }
+  .days button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  tr.disabled td:not(:first-child) { opacity: .45; }
+
+  /* messages */
+  .msgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .msg { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex;
+         flex-direction: column; gap: 8px; }
+  .msg img { width: 100%; }
+  .msg label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; flex: 1; }
+  .msg input[type=text] { width: 100%; }
+  .swatches { display: flex; gap: 5px; }
+  .sw { width: 22px; height: 22px; border-radius: 50%; padding: 0; border: 2px solid transparent; }
+  .sw[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 0 0 2px var(--card); }
+  .dirty { color: var(--warn); font-size: 12px; }
+  .vid-grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; margin: 12px 0; }
+  .vid-grid video { width: 100%; border-radius: 8px; background: #000; }
+  .vid-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-content: start; }
+  .vid-controls label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+  .vid-controls label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 14px; }
+  #vid-preview { width: 496px; margin-bottom: 10px; }
+  .is-image .vonly, .is-video .ionly { display: none; }
+  @media (max-width: 760px) { .vid-grid { grid-template-columns: 1fr; } #vid-preview { width: 100%; } }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink);
+           color: var(--card); padding: 8px 14px; border-radius: 8px; font-size: 14px; display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Door Sign</h1>
+    <span class="pill" id="conn"><span class="dot"></span><span>…</span></span>
+  </header>
+
+  <section class="card now">
+    <img class="led" id="now-img" alt="Current sign preview">
+    <div>
+      <div class="muted small">Now showing</div>
+      <div class="title" id="now-title">…</div>
+      <div class="muted" id="now-why"></div>
+      <div class="small" id="now-sync" style="margin-top:6px"></div>
+      <div class="row" style="margin-top:12px">
+        <button id="btn-clear" class="primary" hidden>Back to schedule</button>
+        <button id="btn-resend" class="ghost small" title="Upload the current message to the sign again">Resend to sign</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Set status</h2>
+    <div class="chips" id="durations"></div>
+    <div class="quick" id="quick"></div>
+    <div class="custom">
+      <div class="muted small" style="margin-bottom:6px">Or type any message</div>
+      <img class="led" id="cust-img" alt="Preview of your message">
+      <form class="row" id="cust-form" style="margin-top:8px">
+        <input type="text" id="cust-text" maxlength="80" placeholder="e.g. Back at 2:30" style="flex:1;min-width:200px" autocomplete="off">
+        <button class="primary" id="cust-show" type="submit" disabled>Show</button>
+      </form>
+      <div class="row" style="margin-top:8px">
+        <div class="swatches" id="cust-colors"></div>
+        <select id="cust-mode" title="Motion"></select>
+        <select id="cust-effect" title="Animation"></select>
+        <span class="spacer"></span>
+        <button class="ghost small" id="cust-save" disabled>Save as message</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Picture or video</h2>
+    <div class="row">
+      <input type="file" id="vid-file" accept="video/*,image/*">
+      <span class="muted small" id="vid-status">Upload a picture (PNG, JPEG…) or a short clip (MP4, MOV, GIF…) for the sign.</span>
+    </div>
+    <div id="vid-editor" hidden>
+      <div class="vid-grid">
+        <video id="vid-player" controls muted playsinline loop></video>
+        <img id="vid-still" alt="Uploaded picture" hidden style="width:100%;border-radius:8px;background:#000">
+        <div class="vid-controls">
+          <label class="vonly">Start (seconds)<input type="number" id="vid-start" step="0.1" min="0"></label>
+          <label class="vonly">&nbsp;<button class="ghost small" id="vid-here" type="button">Start at the player's current frame</button></label>
+          <label class="vonly">Length (seconds)<input type="number" id="vid-length" step="0.1" min="0.1" max="60"></label>
+          <label class="vonly">Frames<input type="number" id="vid-frames" min="1" max="120"></label>
+          <label>Framing<select id="vid-fit">
+            <option value="fill">Fill: crop to the strip</option>
+            <option value="fit">Fit: whole picture, black bars</option>
+            <option value="stretch">Stretch: squash to fit</option>
+            <option value="scroll" class="ionly">Full height: scroll if wider</option></select></label>
+          <label class="ionly">Motion<select id="vid-mode"></select></label>
+          <label class="ionly">Background<select id="vid-bg">
+            <option value="">Keep as is</option>
+            <option value="1">Make black (LEDs off)</option></select></label>
+          <label class="ionly">Dark parts become<select id="vid-ink"></select></label>
+          <label class="vonly">Frame delay<input type="number" id="vid-speed" min="1" max="65535"></label>
+          <label>Brightness<input type="range" id="vid-bright" min="1" max="254" value="128"></label>
+          <label class="inline"><input type="checkbox" id="vid-dither" checked> Dither (fake in-between shades)</label>
+        </div>
+      </div>
+      <img class="led" id="vid-preview" alt="Animation preview">
+      <div class="row">
+        <span class="muted small" id="vid-info"></span>
+        <span class="spacer"></span>
+        <input type="text" id="vid-name" placeholder="Name" maxlength="40" style="width:160px">
+        <button id="vid-save" disabled>Save as message</button>
+        <button class="primary" id="vid-show" disabled>Show now</button>
+      </div>
+      <p class="muted small" style="margin:8px 0 0">“Show now” uses the duration picked under Set status. Bigger pictures and longer animations take longer to send to the sign.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Weekly schedule</h2>
+    <div id="week"></div>
+    <table>
+      <thead><tr><th style="width:28px">On</th><th>Days</th><th>From</th><th>To</th><th>Show</th><th></th></tr></thead>
+      <tbody id="rules"></tbody>
+    </table>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-add-rule">+ Add rule</button>
+      <span class="spacer"></span>
+      <span class="muted small">When nothing is scheduled, show</span>
+      <select id="default"></select>
+    </div>
+    <p class="muted small" style="margin:10px 0 0">If rules overlap, the higher one wins. A rule whose end is earlier than its start runs past midnight.</p>
+  </section>
+
+  <section class="card">
+    <div class="row" style="margin-bottom:12px">
+      <h2 style="margin:0">Messages</h2><span class="spacer"></span>
+      <button id="btn-add-msg">+ New message</button>
+    </div>
+    <div class="msgs" id="msgs"></div>
+  </section>
+
+  <section class="card">
+    <h2>Sign settings</h2>
+    <div class="row">
+      <label class="row"><input type="checkbox" id="bright-on"> Control brightness</label>
+      <input type="range" id="bright" min="1" max="255" style="width:240px">
+      <span class="muted small" id="bright-val"></span>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const OFF = "__off__";
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DURATIONS = [
+  { label: "30 min", minutes: 30 }, { label: "1 hour", minutes: 60 }, { label: "2 hours", minutes: 120 },
+  { label: "Until end of day", eod: true }, { label: "Until I clear it" },
+];
+let S = null;            // last server state
+let duration = 1;        // index into DURATIONS
+let drafts = null;       // editable copy of presets
+let rulesDraft = null;
+
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = "none"), 2600);
+}
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json" },
+                                body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) { toast(data.error || "Something went wrong"); throw new Error(data.error); }
+  S = data; return data;
+}
+const CUSTOM = "__custom__";
+let custom = { text: "", color: "white", mode: "auto", effect: "none", speed: 512 };
+const presetById = (id) => id === CUSTOM
+  ? (S.override?.preset === CUSTOM ? S.override.custom : undefined)
+  : S.presets.find((p) => p.id === id);
+const presetName = (id) => id === OFF ? "Sign off"
+  : id === CUSTOM ? (presetById(id)?.text ? `“${presetById(id).text}”` : (presetById(id)?.name ?? "Custom"))
+  : (presetById(id)?.name ?? "(deleted)");
+const modeLabel = (m) => m === "auto" ? "Auto (scroll if too long)" : m;
+const cssColor = (c) => `var(--c-${c})`;
+function previewSrc(p) {
+  if (!p) return "/api/preview.gif?id=" + OFF;
+  const q = new URLSearchParams({ text: p.text, color: p.color, effect: p.effect, mode: p.mode, speed: p.speed });
+  if (p.media) q.set("media", p.media);
+  return "/api/preview.gif?" + q;
+}
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function fmtUntil(iso) {
+  const d = new Date(iso), today = new Date();
+  return d.toDateString() === today.toDateString() ? fmtTime(iso)
+    : d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+}
+
+/* ---------- status (re-rendered on every poll) ---------- */
+function renderStatus() {
+  const c = S.connection, dot = $("conn").querySelector(".dot"), txt = $("conn").lastChild;
+  dot.className = "dot " + (c === "connected" ? "ok" : c === "connecting" ? "warn" : "bad");
+  txt.textContent = c === "connected" ? "Sign connected" : c === "connecting" ? "Connecting to sign…" : "Sign not reachable";
+  $("conn").title = S.error || "";
+
+  const w = S.want, p = w.preset === OFF ? null : presetById(w.preset);
+  const src = previewSrc(p);
+  if ($("now-img").getAttribute("src") !== src) $("now-img").src = src;
+  $("now-title").textContent = presetName(w.preset);
+  let why = "";
+  if (w.source === "override") why = w.until ? `Until ${fmtUntil(w.until)}, then back to the schedule` : "Until you clear it";
+  else if (w.source === "rule") {
+    const r = S.rules[w.rule];
+    why = `Scheduled · ${r.days.map((d) => DAYS[d]).join(", ")} ${r.start}–${r.end}`;
+  } else why = "Default (nothing scheduled right now)";
+  $("now-why").textContent = why;
+  $("btn-clear").hidden = w.source !== "override";
+
+  let sync;
+  if (c !== "connected") sync = ["warn", "Will update when the sign reconnects"];
+  else if (S.sending) sync = ["warn", "Uploading to sign…"];
+  else if (!S.shown.in_sync) sync = ["warn", "Waiting to update sign…"];
+  else sync = ["ok", "✓ On the sign"];
+  $("now-sync").textContent = sync[1];
+  $("now-sync").style.color = `var(--${sync[0]})`;
+
+  document.querySelectorAll(".qbtn").forEach((b) => b.classList.toggle("active", b.dataset.id === w.preset));
+  renderWeekNow();
+}
+
+/* ---------- quick status ---------- */
+function renderQuick() {
+  $("durations").replaceChildren(...DURATIONS.map((d, i) =>
+    el("button", { class: "chip", "aria-pressed": String(i === duration),
+                   onclick: () => { duration = i; renderQuick(); renderStatus(); } }, d.label)));
+  const items = [...S.presets, null];
+  $("quick").replaceChildren(...items.map((p) => {
+    const id = p ? p.id : OFF;
+    return el("button", { class: "qbtn", "data-id": id, onclick: () => setOverride(id) },
+      el("img", { class: "led", src: previewSrc(p), alt: "" }),
+      el("span", {}, p ? p.name : "Sign off"));
+  }));
+}
+/* ---------- custom one-off text ---------- */
+function renderCustom() {
+  $("cust-colors").replaceChildren(...S.options.colors.map((c) =>
+    el("button", { class: "sw", type: "button", title: c, "aria-pressed": String(custom.color === c),
+                   style: `background:${cssColor(c)}`, onclick: () => { custom.color = c; renderCustom(); } })));
+  $("cust-mode").replaceChildren(...S.options.modes.map((m) => el("option", { value: m, selected: custom.mode === m }, modeLabel(m))));
+  $("cust-mode").disabled = custom.effect !== "none";
+  $("cust-effect").replaceChildren(...S.options.effects.map((x) =>
+    el("option", { value: x, selected: custom.effect === x }, x === "none" ? "No animation" : x)));
+  updateCustomPreview();
+}
+function updateCustomPreview() {
+  const has = custom.text.trim().length > 0;
+  $("cust-show").disabled = $("cust-save").disabled = !has;
+  const src = has ? previewSrc(custom) : previewSrc(null);
+  if ($("cust-img").getAttribute("src") !== src) $("cust-img").src = src;
+}
+$("cust-text").oninput = (e) => {
+  custom.text = e.target.value;
+  clearTimeout(updateCustomPreview.t);
+  updateCustomPreview.t = setTimeout(updateCustomPreview, 300);
+  $("cust-show").disabled = $("cust-save").disabled = !custom.text.trim();
+};
+$("cust-mode").onchange = (e) => { custom.mode = e.target.value; updateCustomPreview(); };
+$("cust-effect").onchange = (e) => { custom.effect = e.target.value; renderCustom(); };
+$("cust-form").onsubmit = (e) => { e.preventDefault(); if (custom.text.trim()) setOverride(CUSTOM); };
+$("cust-save").onclick = () => {
+  const t = custom.text.trim();
+  drafts.push({ id: slug(t), name: t.slice(0, 40), ...custom, text: t });
+  saveMsgs();
+};
+
+async function setOverride(id, oneOff) {
+  const d = DURATIONS[duration], body = { preset: id };
+  if (id === CUSTOM) body.custom = oneOff ?? { ...custom, text: custom.text.trim() };
+  if (d.minutes) body.minutes = d.minutes;
+  if (d.eod) { const e = new Date(); e.setHours(23, 59, 59, 0); body.until = e.toISOString(); }
+  await api("POST", "/api/override", body);
+  renderStatus();
+  toast(`${presetName(id)} — ${d.label.toLowerCase()}`);
+}
+
+/* ---------- week view ---------- */
+const H0 = 6, H1 = 22;   // visible hours
+const pct = (min) => Math.max(0, Math.min(100, ((min / 60 - H0) / (H1 - H0)) * 100));
+const toMin = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+function renderWeek() {
+  const rules = rulesDraft;
+  const segs = DAYS.map(() => []);
+  rules.forEach((r, i) => {
+    if (!r.enabled || !r.start || !r.end) return;  // skip half-typed times
+    const s = toMin(r.start), e = toMin(r.end);
+    for (const d of r.days) {
+      if (s < e) segs[d].push({ s, e, r, i });
+      else { segs[d].push({ s, e: 1440, r, i }); segs[(d + 1) % 7].push({ s: 0, e, r, i }); }
+    }
+  });
+  const grid = el("div", { class: "week" });
+  DAYS.forEach((name, d) => {
+    const bar = el("div", { class: "bar", "data-day": d });
+    // draw lower-priority rules first so higher ones sit on top
+    segs[d].sort((a, b) => b.i - a.i).forEach(({ s, e, r }) => {
+      const p = presetById(r.preset), left = pct(s), width = pct(e) - left;
+      if (width <= 0) return;
+      bar.append(el("div", { class: "blk", title: `${presetName(r.preset)} ${r.start}–${r.end}`,
+        style: `left:${left}%;width:${width}%;background:${p ? cssColor(p.color) : "#555"}` }, presetName(r.preset)));
+    });
+    grid.append(el("div", { class: "lab" }, name), bar);
+  });
+  const hours = el("div", { class: "hours" });
+  for (let h = H0; h <= H1; h += 2) {
+    const lab = h === 12 ? "12p" : h > 12 ? `${h - 12}p` : `${h}a`;
+    hours.append(el("span", { style: `left:${pct(h * 60)}%` }, lab));
+  }
+  grid.append(el("div"), hours);
+  $("week").replaceChildren(grid);
+  renderWeekNow();
+}
+function renderWeekNow() {
+  document.querySelectorAll(".nowline").forEach((n) => n.remove());
+  const t = new Date(), d = (t.getDay() + 6) % 7, m = t.getHours() * 60 + t.getMinutes();
+  const bar = document.querySelector(`.bar[data-day="${d}"]`);
+  if (bar && m / 60 >= H0 && m / 60 <= H1) bar.append(el("div", { class: "nowline", style: `left:${pct(m)}%` }));
+}
+
+/* ---------- rules ---------- */
+function presetOptions(selected) {
+  return [...S.presets.map((p) => el("option", { value: p.id, selected: p.id === selected }, p.name)),
+          el("option", { value: OFF, selected: selected === OFF }, "Sign off")];
+}
+function renderRules() {
+  const tb = $("rules");
+  if (!rulesDraft.length) {
+    tb.replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "muted" }, "No rules yet — the default message is shown all week.")));
+  } else tb.replaceChildren(...rulesDraft.map((r, i) => {
+    const upd = (f) => { f(r); saveRules(); };
+    return el("tr", { class: r.enabled ? "" : "disabled" },
+      el("td", {}, el("input", { type: "checkbox", checked: r.enabled, onchange: (e) => upd((r) => (r.enabled = e.target.checked)) })),
+      el("td", {}, el("span", { class: "days" }, DAYS.map((n, d) =>
+        el("button", { "aria-pressed": String(r.days.includes(d)), title: n,
+          onclick: () => upd((r) => (r.days = r.days.includes(d) ? r.days.filter((x) => x !== d) : [...r.days, d].sort())) }, n[0])))),
+      el("td", {}, el("input", { type: "time", value: r.start, onchange: (e) => editTime(r, "start", e.target.value) })),
+      el("td", {}, el("input", { type: "time", value: r.end, onchange: (e) => editTime(r, "end", e.target.value) })),
+      el("td", {}, el("select", { onchange: (e) => upd((r) => (r.preset = e.target.value)) }, presetOptions(r.preset))),
+      el("td", { style: "white-space:nowrap;text-align:right" },
+        el("button", { class: "ghost", title: "Higher priority", disabled: i === 0,
+          onclick: () => { [rulesDraft[i - 1], rulesDraft[i]] = [rulesDraft[i], rulesDraft[i - 1]]; saveRules(); } }, "↑"),
+        el("button", { class: "ghost", title: "Lower priority", disabled: i === rulesDraft.length - 1,
+          onclick: () => { [rulesDraft[i + 1], rulesDraft[i]] = [rulesDraft[i], rulesDraft[i + 1]]; saveRules(); } }, "↓"),
+        el("button", { class: "ghost danger", title: "Delete rule",
+          onclick: () => { rulesDraft.splice(i, 1); saveRules(); } }, "✕")));
+  }));
+  $("default").replaceChildren(...presetOptions(S.default));
+  renderWeek();
+}
+// Time fields report a "change" after every digit (typing "1" gives 01:00), so
+// they must not rebuild the table, or the field being typed in loses focus.
+// Update the week view live and save once typing pauses.
+let timeSave;
+function editTime(r, field, value) {
+  r[field] = value;
+  renderWeek();
+  clearTimeout(timeSave);
+  timeSave = setTimeout(() => saveRules(false), 800);
+}
+async function saveRules(rerender = true) {
+  if (rerender) { clearTimeout(timeSave); renderRules(); }
+  if (rulesDraft.some((r) => !r.start || !r.end)) return;
+  await api("PUT", "/api/rules", rulesDraft);
+  if (rerender) {  // safe to replace the draft only when the table is rebuilt too
+    rulesDraft = structuredClone(S.rules);
+    renderRules();
+  } else renderWeek();
+  renderStatus();
+}
+
+/* ---------- messages ---------- */
+function renderMsgs() {
+  $("msgs").replaceChildren(...drafts.map((p, i) => {
+    const saved = presetById(p.id);
+    const dirty = !saved || JSON.stringify(saved) !== JSON.stringify(p);
+    const img = el("img", { class: "led", src: previewSrc(p), alt: "" });
+    let t;
+    const change = (f, live = false) => {
+      f(p);
+      if (live) { clearTimeout(t); t = setTimeout(() => (img.src = previewSrc(p)), 350); }
+      else renderMsgs();
+      card.querySelector(".dirty").hidden = false;
+    };
+    const isVid = p.effect === "video", isImg = p.effect === "image";
+    const card = el("div", { class: "msg" },
+      img,
+      el("div", { class: "row" },
+        el("label", {}, "Name", el("input", { type: "text", value: p.name, oninput: (e) => change((p) => (p.name = e.target.value), true) })),
+        isImg ? el("label", {}, "Motion", el("select", { onchange: (e) => change((p) => (p.mode = e.target.value)) },
+                  S.options.modes.map((x) => el("option", { value: x, selected: p.mode === x }, modeLabel(x)))))
+        : isVid ? el("label", {}, "Frame delay", el("input", { type: "number", min: 1, max: 65535, value: p.speed,
+                  onchange: (e) => change((p) => (p.speed = Number(e.target.value) || 100)) }))
+              : el("label", {}, "Sign text", el("input", { type: "text", value: p.text, oninput: (e) => change((p) => (p.text = e.target.value), true) }))),
+      isVid || isImg ? null : el("div", { class: "swatches" }, S.options.colors.map((c) =>
+        el("button", { class: "sw", title: c, "aria-pressed": String(p.color === c), style: `background:${cssColor(c)}`,
+                       onclick: () => change((p) => (p.color = c)) }))),
+      isVid || isImg ? null : el("div", { class: "row" },
+        el("label", {}, "Animation", el("select", { onchange: (e) => change((p) => (p.effect = e.target.value)) },
+          S.options.effects.map((x) => el("option", { value: x, selected: p.effect === x }, x === "none" ? "None (text)" : x)))),
+        p.effect === "none"
+          ? el("label", {}, "Motion", el("select", { onchange: (e) => change((p) => (p.mode = e.target.value)) },
+              S.options.modes.map((x) => el("option", { value: x, selected: p.mode === x }, modeLabel(x)))))
+          : el("label", {}, "Frame delay", el("input", { type: "number", min: 1, max: 65535, value: p.speed,
+              onchange: (e) => change((p) => (p.speed = Number(e.target.value) || 512)) }))),
+      el("div", { class: "row" },
+        el("span", { class: "dirty", hidden: !dirty }, "Unsaved"),
+        el("span", { class: "spacer" }),
+        el("button", { class: "ghost danger", onclick: () => deleteMsg(i) }, "Delete"),
+        el("button", { class: "primary", onclick: () => saveMsgs() }, "Save")));
+    return card;
+  }));
+}
+function slug(s) {
+  const base = (s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "msg").slice(0, 30);
+  let id = base, n = 2;
+  while (drafts.some((p) => p.id === id)) id = `${base}-${n++}`;
+  return id;
+}
+async function saveMsgs() {
+  for (const p of drafts) if (!["video", "image"].includes(p.effect) && !p.text.trim()) return toast("Sign text can't be empty");
+  await api("PUT", "/api/presets", drafts);
+  drafts = structuredClone(S.presets);
+  rulesDraft = structuredClone(S.rules);
+  renderAll(); toast("Saved");
+}
+async function deleteMsg(i) {
+  const p = drafts[i];
+  if (presetById(p.id)) {
+    const used = S.rules.filter((r) => r.preset === p.id).length;
+    const warn = used ? ` It is used by ${used} schedule rule${used > 1 ? "s" : ""}, which will be removed.` : "";
+    if (!confirm(`Delete “${p.name}”?${warn}`)) return;
+    drafts.splice(i, 1);
+    await saveMsgs();
+  } else { drafts.splice(i, 1); renderMsgs(); }
+}
+
+/* ---------- video -> animation ---------- */
+const vid = { upload: null, duration: 0, media: null, seq: 0, speedTouched: false, timer: null };
+const vnum = (id) => Number($(id).value);
+function vidOneOff() {
+  if (vid.kind === "image")
+    return { effect: "image", media: vid.media, mode: $("vid-mode").value, speed: 512, text: "",
+             name: $("vid-name").value.trim() || "Picture", color: "white" };
+  return { effect: "video", media: vid.media, speed: vnum("vid-speed") || 100, text: "",
+           name: $("vid-name").value.trim() || "Animation", color: "white", mode: "static" };
+}
+function vidPaceSpeed() {  // keep real-time pace unless the delay was set by hand
+  if (!vid.speedTouched) $("vid-speed").value = Math.max(1, Math.round((1000 * vnum("vid-length")) / Math.max(1, vnum("vid-frames"))));
+}
+function vidInfo(data) {
+  const secs = Math.max(2, Math.round(data.bytes / 400));
+  const what = data.kind === "image" ? `${data.width} px wide` : `${data.frames} frames`;
+  $("vid-info").textContent = `${what} · ${(data.bytes / 1024).toFixed(1)} KB · about ${secs} s to send to the sign`;
+}
+function vidSchedule() { clearTimeout(vid.timer); vid.timer = setTimeout(vidRender, 450); }
+async function vidRender() {
+  if (!vid.upload) return;
+  const seq = ++vid.seq;
+  $("vid-status").textContent = "Rendering…";
+  $("vid-show").disabled = $("vid-save").disabled = true;
+  try {
+    const r = await fetch("/api/video/render", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upload: vid.upload, start: vnum("vid-start"), length: vnum("vid-length"),
+        frames: vnum("vid-frames"), fit: $("vid-fit").value, dither: $("vid-dither").checked,
+        threshold: 255 - vnum("vid-bright"),
+        remove_bg: $("vid-bg").value === "1", ink: $("vid-ink").value }) });
+    const data = await r.json();
+    if (seq !== vid.seq) return;             // a newer render superseded this one
+    if (!r.ok) { $("vid-status").textContent = data.error; return; }
+    vid.media = data.media;
+    $("vid-preview").src = previewSrc(vidOneOff());
+    vidInfo(data);
+    $("vid-status").textContent = vid.kind === "image" ? vid.name : `${vid.name} · ${vid.duration.toFixed(1)} s long`;
+    $("vid-show").disabled = $("vid-save").disabled = false;
+  } catch (e) { if (seq === vid.seq) $("vid-status").textContent = `Render failed: ${e.message}`; }
+}
+$("vid-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  vid.upload = vid.media = null; vid.name = file.name; vid.speedTouched = false;
+  $("vid-editor").hidden = false;
+  const url = URL.createObjectURL(file);
+  const isPic = file.type.startsWith("image/") && file.type !== "image/gif";
+  $("vid-player").hidden = isPic; $("vid-still").hidden = !isPic;
+  if (isPic) { $("vid-player").removeAttribute("src"); $("vid-still").src = url; }
+  else $("vid-player").src = url;
+  $("vid-preview").removeAttribute("src"); $("vid-info").textContent = "";
+  $("vid-status").textContent = `Uploading ${file.name}…`;
+  const fd = new FormData(); fd.append("file", file);
+  const r = await fetch("/api/video/upload", { method: "POST", body: fd });
+  const data = await r.json();
+  if (!r.ok) { $("vid-status").textContent = data.error; return; }
+  vid.upload = data.upload; vid.duration = data.duration || 3; vid.kind = data.kind;
+  $("vid-editor").className = data.kind === "image" ? "is-image" : "is-video";
+  if (data.kind === "image") {  // single-frame GIFs land here too: show them as a picture
+    $("vid-player").hidden = true; $("vid-still").hidden = false; $("vid-still").src = url;
+    $("vid-fit").value = data.width / data.height > 3 ? "scroll" : "fit";
+    $("vid-mode").replaceChildren(...S.options.modes.map((m) => el("option", { value: m, selected: m === "auto" }, modeLabel(m))));
+    // flat artwork looks best undithered; light backgrounds read better as black + lit ink
+    $("vid-dither").checked = false;
+    $("vid-bg").value = data.light_background ? "1" : "";
+    $("vid-ink").replaceChildren(el("option", { value: "" }, "Stay dark (off)"),
+      ...S.options.colors.map((c) => el("option", { value: c, selected: data.light_background && c === "white" }, c)));
+  } else {
+    $("vid-dither").checked = true;
+    if ($("vid-fit").value === "scroll") $("vid-fit").value = "fill";
+  }
+  $("vid-start").value = 0;
+  $("vid-length").value = Math.min(3, vid.duration).toFixed(1);
+  $("vid-frames").value = 24;
+  $("vid-name").value = file.name.replace(/\.[^.]+$/, "").slice(0, 40);
+  vidPaceSpeed();
+  vidRender();
+};
+for (const id of ["vid-start", "vid-length", "vid-frames"]) $(id).onchange = () => { vidPaceSpeed(); vidSchedule(); };
+for (const id of ["vid-fit", "vid-dither", "vid-bright", "vid-bg", "vid-ink"]) $(id).onchange = vidSchedule;
+$("vid-mode").onchange = () => { if (vid.media) $("vid-preview").src = previewSrc(vidOneOff()); };
+$("vid-speed").onchange = () => {   // delay only changes playback, no need to re-render
+  vid.speedTouched = true;
+  if (vid.media) $("vid-preview").src = previewSrc(vidOneOff());
+};
+$("vid-here").onclick = () => { $("vid-start").value = $("vid-player").currentTime.toFixed(1); vidSchedule(); };
+$("vid-player").ontimeupdate = () => {  // loop the player over the chosen section
+  const v = $("vid-player"), s = vnum("vid-start"), l = vnum("vid-length");
+  if (!v.paused && (v.currentTime < s - 0.25 || v.currentTime > s + l)) v.currentTime = s;
+};
+$("vid-show").onclick = () => setOverride(CUSTOM, vidOneOff());
+$("vid-save").onclick = () => {
+  const o = vidOneOff();
+  drafts.push({ id: slug(o.name), ...o });
+  saveMsgs();
+};
+
+/* ---------- settings ---------- */
+function renderSettings() {
+  const b = S.brightness;
+  $("bright-on").checked = b != null;
+  $("bright").disabled = b == null;
+  $("bright").value = b ?? 128;
+  $("bright-val").textContent = b == null ? "Sign keeps its own setting" : String(b);
+}
+
+function renderAll() { renderStatus(); renderQuick(); renderCustom(); renderRules(); renderMsgs(); renderSettings(); }
+
+/* ---------- wiring ---------- */
+$("btn-clear").onclick = async () => { await api("DELETE", "/api/override"); renderStatus(); toast("Back to the schedule"); };
+$("btn-resend").onclick = async () => { await api("POST", "/api/resend"); renderStatus(); toast("Re-sending to sign"); };
+$("btn-add-rule").onclick = () => {
+  rulesDraft.push({ days: [0, 1, 2, 3, 4], start: "09:00", end: "10:00", preset: S.presets[0]?.id ?? OFF, enabled: true });
+  saveRules();
+};
+$("default").onchange = async (e) => { await api("PUT", "/api/settings", { default: e.target.value }); renderStatus(); };
+$("btn-add-msg").onclick = () => {
+  drafts.push({ id: slug("message"), name: "New message", text: "Hello", color: "white", effect: "none", mode: "auto", speed: 512 });
+  renderMsgs();
+};
+$("bright-on").onchange = async (e) => {
+  await api("PUT", "/api/settings", { brightness: e.target.checked ? Number($("bright").value) : null }); renderSettings();
+};
+$("bright").oninput = () => ($("bright-val").textContent = $("bright").value);
+$("bright").onchange = async () => { await api("PUT", "/api/settings", { brightness: Number($("bright").value) }); renderSettings(); };
+
+(async function init() {
+  await api("GET", "/api/state");
+  drafts = structuredClone(S.presets);
+  rulesDraft = structuredClone(S.rules);
+  renderAll();
+  setInterval(async () => { try { await api("GET", "/api/state"); renderStatus(); } catch {} }, 3000);
+})();
+</script>
+</body>
+</html>

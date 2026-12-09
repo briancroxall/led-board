@@ -1,0 +1,412 @@
+"""Minimal driver for a CoolLEDX Bluetooth LE LED sign.
+
+Protocol notes (from the reverse-engineered coolledx-driver project):
+  * GATT service 0xFFF0, characteristic 0xFFF1 (write + notify).
+  * Each command is framed:  0x01 | escape(len16_be + payload) | 0x03
+    where escape maps 0x01->02 05, 0x02->02 06, 0x03->02 07.
+  * Simple commands are 2 bytes: <cmd> <value>.
+  * Bulk data (text/image) is split into 128-byte chunks, each:
+        <cmd> 00 <total_len16> <chunk_idx16> <chunk_len8> <data...> <xor>
+  * Pixels are packed column by column, top pixel = MSB, one bit-plane per
+    colour (all R bytes, then all G, then all B) -> 7 colours + black.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+
+from bleak import BleakClient, BleakScanner
+from PIL import Image, ImageDraw, ImageFont
+
+CONFIG_PATH = Path(__file__).resolve().parent / "data" / "config.json"
+CHAR_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
+
+WIDTH, HEIGHT = 96, 16
+FONT_SIZE = 14
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",       # Debian/Ubuntu
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",     # Fedora
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",                   # Arch
+    "/Library/Fonts/Arial Bold.ttf",                              # macOS
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",          # macOS
+    "C:/Windows/Fonts/arialbd.ttf",                               # Windows
+]
+
+
+def _find_font() -> str:
+    env = os.environ.get("LEDSIGN_FONT")
+    if env:
+        return env
+    for f in FONT_CANDIDATES:
+        if Path(f).exists():
+            return f
+    raise SystemExit("No bold TrueType font found; set LEDSIGN_FONT=/path/to/font.ttf")
+
+
+FONT_PATH = _find_font()
+
+
+def default_address() -> str | None:
+    """Sign address from $LEDSIGN_ADDRESS, else "address" in data/config.json."""
+    if os.environ.get("LEDSIGN_ADDRESS"):
+        return os.environ["LEDSIGN_ADDRESS"]
+    try:
+        return json.loads(CONFIG_PATH.read_text()).get("address") or None
+    except (OSError, ValueError):
+        return None
+
+CMD_TEXT = 0x02
+CMD_IMAGE = 0x03
+CMD_ANIMATION = 0x04
+CMD_MODE = 0x06
+CMD_SPEED = 0x07
+CMD_BRIGHTNESS = 0x08
+CMD_SWITCH = 0x09
+
+MODES = {"static": 1, "left": 2, "right": 3, "up": 4, "down": 5,
+         "snow": 6, "picture": 7, "laser": 8}
+COLORS = {"red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255),
+          "yellow": (255, 255, 0), "cyan": (0, 255, 255),
+          "magenta": (255, 0, 255), "white": (255, 255, 255),
+          "black": (0, 0, 0)}
+
+log = logging.getLogger("ledsign")
+
+
+# ---------------------------------------------------------------- encoding
+
+def _escape(data: bytes) -> bytes:
+    out = bytearray()
+    for b in data:
+        if b in (0x01, 0x02, 0x03):
+            out += bytes([0x02, b + 0x04])
+        else:
+            out.append(b)
+    return bytes(out)
+
+
+def frame(payload: bytes) -> bytes:
+    return b"\x01" + _escape(len(payload).to_bytes(2, "big") + payload) + b"\x03"
+
+
+def chunk_data(data: bytes, cmd: int) -> list[bytes]:
+    chunks = []
+    for idx, start in enumerate(range(0, len(data), 128)):
+        part = data[start:start + 128]
+        body = (b"\x00" + len(data).to_bytes(2, "big") + idx.to_bytes(2, "big")
+                + bytes([len(part)]) + part)
+        xor = 0
+        for b in body:
+            xor ^= b
+        chunks.append(bytes([cmd]) + body + bytes([xor]))
+    return chunks
+
+
+def render_text(text: str, color: str | list[str] = "red", center: bool = True,
+                font_size: int = FONT_SIZE) -> Image.Image:
+    """Render text to a 1-bit-per-channel RGB image HEIGHT px tall.
+
+    `color` is one colour name, or a list cycled across the characters.
+    """
+    colors = [color] if isinstance(color, str) else color
+    font = ImageFont.truetype(FONT_PATH, font_size)
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    left, top, right, bottom = probe.textbbox((0, 0), text, font=font)
+    text_w = right - left
+    width = max(WIDTH, text_w) if center else text_w
+    img = Image.new("RGB", (width, HEIGHT), COLORS["black"])
+    draw = ImageDraw.Draw(img)
+    draw.fontmode = "1"  # no anti-aliasing: each LED is on or off
+    x0 = (width - text_w) // 2 - left
+    y = (HEIGHT - (bottom - top)) // 2 - top
+    for i, ch in enumerate(text):
+        # position each char by the advance of the prefix, so kerning matches
+        x = x0 + probe.textlength(text[:i], font=font)
+        draw.text((x, y), ch, font=font, fill=COLORS[colors[i % len(colors)]])
+    return img
+
+
+def text_width(text: str, font_size: int = FONT_SIZE) -> int:
+    font = ImageFont.truetype(FONT_PATH, font_size)
+    left, _, right, _ = ImageDraw.Draw(Image.new("RGB", (1, 1))).textbbox((0, 0), text, font=font)
+    return right - left
+
+
+def pack_pixels(img: Image.Image) -> bytes:
+    w, h = img.size
+    assert h % 8 == 0
+    planes = [bytearray(), bytearray(), bytearray()]
+    px = img.load()
+    for x in range(w):
+        for y0 in range(0, h, 8):
+            acc = [0, 0, 0]
+            for y in range(y0, y0 + 8):
+                p = px[x, y]
+                for c in range(3):
+                    acc[c] = (acc[c] << 1) | (1 if p[c] > 127 else 0)
+            for c in range(3):
+                planes[c].append(acc[c])
+    return bytes(planes[0] + planes[1] + planes[2])
+
+
+def text_payload(text: str, img: Image.Image) -> bytes:
+    pix = pack_pixels(img)
+    n = min(len(text), 80)
+    meta = bytes([0x30] * n) + bytes(80 - n)
+    return bytes(24) + bytes([n]) + meta + len(pix).to_bytes(2, "big") + pix
+
+
+def animation_payload(frames: list[Image.Image], speed: int) -> bytes:
+    """Frames must be exactly WIDTH x HEIGHT. Layout: 24 zero bytes, frame
+    count, speed (16-bit BE), then R planes of all frames, G of all, B of all."""
+    planes = [bytearray(), bytearray(), bytearray()]
+    plane_len = WIDTH * HEIGHT // 8
+    for f in frames:
+        assert f.size == (WIDTH, HEIGHT), f.size
+        packed = pack_pixels(f.convert("RGB"))
+        for c in range(3):
+            planes[c] += packed[c * plane_len:(c + 1) * plane_len]
+    return (bytes(24) + bytes([len(frames)]) + speed.to_bytes(2, "big")
+            + bytes(planes[0] + planes[1] + planes[2]))
+
+
+RAINBOW = ["red", "yellow", "green", "cyan", "blue", "magenta"]
+
+
+def _border(img: Image.Image, phase: int, color: str, spacing: int = 4) -> None:
+    """Light every `spacing`-th pixel around the edge, shifted by phase."""
+    w, h = img.size
+    ring = ([(x, 0) for x in range(w)] + [(w - 1, y) for y in range(1, h)]
+            + [(x, h - 1) for x in range(w - 2, -1, -1)]
+            + [(0, y) for y in range(h - 2, 0, -1)])
+    for i, p in enumerate(ring):
+        if (i - phase) % spacing == 0:
+            img.putpixel(p, COLORS[color])
+
+
+def effect_frames(text: str, effect: str, color: str = "red") -> list[Image.Image]:
+    if effect == "blink":
+        return [render_text(text, color), Image.new("RGB", (WIDTH, HEIGHT))]
+    if effect == "rainbow":   # colours march through the letters
+        return [render_text(text, RAINBOW[f:] + RAINBOW[:f]) for f in range(len(RAINBOW))]
+    if effect == "cycle":     # whole word changes colour
+        return [render_text(text, c) for c in RAINBOW]
+    if effect == "marquee":   # chasing lights around a smaller word
+        frames = []
+        for f in range(4):
+            img = render_text(text, color, font_size=11)
+            _border(img, f, "yellow" if color != "yellow" else "white")
+            frames.append(img)
+        return frames
+    raise ValueError(f"unknown effect {effect}")
+
+
+EFFECTS = ["blink", "rainbow", "cycle", "marquee"]
+
+
+def gif_frames(path: str) -> list[Image.Image]:
+    """Load an animated GIF, composite frames, fit them into WIDTH x HEIGHT."""
+    src = Image.open(path)
+    out, canvas = [], None
+    for i in range(getattr(src, "n_frames", 1)):
+        src.seek(i)
+        layer = src.convert("RGBA")
+        canvas = layer if canvas is None else Image.alpha_composite(canvas, layer)
+        fr = canvas.convert("RGB")
+        fr.thumbnail((WIDTH, HEIGHT))
+        bg = Image.new("RGB", (WIDTH, HEIGHT))
+        bg.paste(fr, ((WIDTH - fr.width) // 2, (HEIGHT - fr.height) // 2))
+        out.append(bg)
+    return out
+
+
+# ---------------------------------------------------------------- device
+
+class Sign:
+    def __init__(self, address: str, on_disconnect=None):
+        self.address = address
+        self.client: BleakClient | None = None
+        self._ack: asyncio.Event = asyncio.Event()
+        self._on_disconnect = on_disconnect
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self.client and self.client.is_connected)
+
+    async def __aenter__(self) -> "Sign":
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.disconnect()
+
+    async def connect(self) -> None:
+        cb = (lambda _c: self._on_disconnect()) if self._on_disconnect else None
+        self.client = BleakClient(self.address, timeout=20, disconnected_callback=cb)
+        await self.client.connect()
+        await self.client.start_notify(CHAR_UUID, self._on_notify)
+        log.info("connected to %s (mtu %d)", self.address, self.client.mtu_size)
+
+    async def disconnect(self) -> None:
+        if self.client and self.client.is_connected:
+            await self.client.disconnect()
+
+    def _on_notify(self, _sender, data: bytearray) -> None:
+        log.debug("notify: %s", data.hex())
+        self._ack.set()
+
+    async def _write(self, payload: bytes, wait_ack: bool) -> None:
+        assert self.client is not None
+        self._ack.clear()
+        # FFF1 only supports write-without-response, so split each frame into
+        # packets that fit the negotiated MTU; the sign reassembles using the
+        # 0x01 ... 0x03 framing.
+        data = frame(payload)
+        step = max(20, self.client.mtu_size - 3)
+        for i in range(0, len(data), step):
+            await self.client.write_gatt_char(CHAR_UUID, data[i:i + step], response=False)
+            await asyncio.sleep(0.02)
+        if wait_ack:
+            try:
+                await asyncio.wait_for(self._ack.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                log.warning("no ack for %s", payload[:8].hex())
+
+    async def simple(self, cmd: int, value: int) -> None:
+        await self._write(bytes([cmd, value & 0xFF]), wait_ack=False)
+
+    async def set_mode(self, mode: str) -> None:
+        await self.simple(CMD_MODE, MODES[mode])
+
+    async def set_brightness(self, level: int) -> None:
+        await self.simple(CMD_BRIGHTNESS, level)
+
+    async def set_speed(self, speed: int) -> None:
+        await self.simple(CMD_SPEED, speed)
+
+    async def power(self, on: bool) -> None:
+        await self.simple(CMD_SWITCH, 1 if on else 0)
+
+    async def show_text(self, text: str, color: str = "red",
+                        mode: str = "static") -> None:
+        await self.show_image(render_text(text, color, center=True), mode, label=text)
+
+    async def show_image(self, img: Image.Image, mode: str = "static",
+                         label: str = "image") -> None:
+        """Send a HEIGHT-px-tall picture (any width) using the text command:
+        the sign displays the pixels and ignores the character metadata."""
+        for chunk in chunk_data(text_payload(label, img), CMD_TEXT):
+            await self._write(chunk, wait_ack=True)
+        await self.set_mode(mode)
+
+    async def show_animation(self, frames: list[Image.Image], speed: int = 512) -> None:
+        payload = animation_payload(frames, speed)
+        log.info("animation: %d frames, %d bytes", len(frames), len(payload))
+        for chunk in chunk_data(payload, CMD_ANIMATION):
+            await self._write(chunk, wait_ack=True)
+
+
+# ---------------------------------------------------------------- CLI
+
+async def scan(timeout: float = 10.0) -> list[dict]:
+    """Find nearby CoolLED-family signs and decode their advertised size."""
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    signs = []
+    for dev, adv in found.values():
+        name = adv.local_name or dev.name or ""
+        if not name.startswith("CoolLED"):
+            continue
+        info = {"address": dev.address, "name": name, "rssi": adv.rssi}
+        for data in adv.manufacturer_data.values():
+            # observed layout: 6 bytes MAC, height, width (16-bit BE), colour mode, firmware
+            if len(data) >= 11:
+                info.update(height=data[6], width=int.from_bytes(data[7:9], "big"),
+                            color_mode={0: "mono", 1: "7-colour", 2: "full RGB"}.get(data[9], data[9]),
+                            firmware=data[10])
+        signs.append(info)
+    return sorted(signs, key=lambda s: -(s["rssi"] or -999))
+
+
+async def _services(address: str) -> None:
+    async with BleakClient(address, timeout=20) as c:
+        for s in c.services:
+            print(f"service {s.uuid}")
+            for ch in s.characteristics:
+                print(f"   char {ch.uuid}  {','.join(ch.properties)}")
+
+
+async def _main() -> None:
+    ap = argparse.ArgumentParser(description="Control the CoolLEDX door sign")
+    ap.add_argument("--address", default=default_address(),
+                    help="sign BLE address (default: $LEDSIGN_ADDRESS or data/config.json)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("scan", help="find nearby CoolLED signs (read-only)")
+    sub.add_parser("services", help="list GATT services (read-only)")
+    t = sub.add_parser("text", help="show text")
+    t.add_argument("text")
+    t.add_argument("--color", default="red", choices=[c for c in COLORS if c != "black"])
+    t.add_argument("--mode", default="static", choices=list(MODES))
+    an = sub.add_parser("anim", help="animated text effect")
+    an.add_argument("text")
+    an.add_argument("--effect", default="rainbow", choices=EFFECTS)
+    an.add_argument("--color", default="red", choices=[c for c in COLORS if c != "black"])
+    an.add_argument("--speed", type=int, default=512, help="frame delay (larger = slower)")
+    an.add_argument("--preview", metavar="PNG", help="save frames to an image instead of sending")
+    g = sub.add_parser("gif", help="play an animated GIF")
+    g.add_argument("path")
+    g.add_argument("--speed", type=int, default=512)
+    b = sub.add_parser("brightness")
+    b.add_argument("level", type=int)
+    sp = sub.add_parser("speed")
+    sp.add_argument("speed", type=int)
+    sub.add_parser("on")
+    sub.add_parser("off")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(levelname)s %(message)s")
+    if a.cmd == "scan":
+        signs = await scan()
+        if not signs:
+            print("No CoolLED signs found. Is the phone app disconnected? (Signs stop advertising while connected.)")
+        for s_ in signs:
+            print(f"{s_['address']}  {s_['name']:<10} rssi {s_['rssi']:>4}  "
+                  f"{s_.get('width', '?')}x{s_.get('height', '?')} {s_.get('color_mode', '')}")
+        print("\nTip: unplug your sign and scan again; the address that disappears is yours.")
+        return
+    if not a.address:
+        ap.error("no sign address: run 'scan', then set LEDSIGN_ADDRESS or pass --address")
+    if a.cmd == "services":
+        await _services(a.address)
+        return
+    frames = None
+    if a.cmd == "anim":
+        frames = effect_frames(a.text, a.effect, a.color)
+        if a.preview:  # stack frames vertically, scaled up, for a quick look
+            sheet = Image.new("RGB", (WIDTH, HEIGHT * len(frames) + len(frames) - 1), (40, 40, 40))
+            for i, f in enumerate(frames):
+                sheet.paste(f, (0, i * (HEIGHT + 1)))
+            sheet.resize((sheet.width * 6, sheet.height * 6), Image.NEAREST).save(a.preview)
+            return
+    elif a.cmd == "gif":
+        frames = gif_frames(a.path)
+    async with Sign(a.address) as s:
+        if frames is not None:
+            await s.show_animation(frames, a.speed)
+        elif a.cmd == "text":
+            await s.show_text(a.text, a.color, a.mode)
+        elif a.cmd == "brightness":
+            await s.set_brightness(a.level)
+        elif a.cmd == "speed":
+            await s.set_speed(a.speed)
+        else:
+            await s.power(a.cmd == "on")
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())
