@@ -518,6 +518,12 @@ def make_app(d: Daemon) -> web.Application:
                                           bool(b.get("remove_bg")), COLORS[ink] if ink else None)
             mid = video.new_id()
             MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+            if img.height > HEIGHT:  # full-width picture taller than the panel: pan it
+                frames = video.vertical_scroll_frames(img)
+                await asyncio.to_thread(video.save_frames, frames, media_path(mid))
+                return web.json_response({"media": mid, "kind": "video", "frames": len(frames),
+                                          "width": WIDTH, "height": img.height,
+                                          "bytes": 27 + len(frames) * WIDTH * HEIGHT * 3 // 8})
             await asyncio.to_thread(img.save, media_path(mid))
             return web.json_response({"media": mid, "kind": "image", "frames": 1, "width": img.width,
                                       "bytes": 107 + img.width * HEIGHT * 3 // 8})
