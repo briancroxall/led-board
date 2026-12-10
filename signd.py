@@ -296,6 +296,12 @@ class Daemon:
             cfg["override"] = None
             save_config(cfg)
         if not self.sign.is_connected:
+            # macOS can drop the link during sleep without firing the
+            # disconnect callback, which would leave connection_loop waiting
+            # forever. Treat it as a disconnect so the loop reconnects.
+            if self.conn_state == "connected":
+                log.warning("sign connection lost without notice; reconnecting")
+                self._disconnected()
             return
         async with self.lock:
             want = resolve(cfg, now())
