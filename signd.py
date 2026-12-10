@@ -220,6 +220,7 @@ class Daemon:
         self.sign = Sign(self.address or "", on_disconnect=self._disconnected)
         self.wake = asyncio.Event()
         self.disconnected = asyncio.Event()
+        self.retry_now = asyncio.Event()     # set to skip the reconnect backoff wait
         self.conn_state = "connecting"
         self.last_error: str | None = None
         self.shown_key: str | None = None    # what we last put on the sign
@@ -236,6 +237,10 @@ class Daemon:
 
     def kick(self) -> None:
         self.wake.set()
+
+    def reconnect(self) -> None:
+        """Skip the remaining backoff wait and try to connect right away."""
+        self.retry_now.set()
 
     # -- connection: keep it up forever (this also locks other phones out)
     async def connection_loop(self) -> None:
@@ -267,8 +272,12 @@ class Daemon:
                 await self.sign.disconnect()
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+            self.retry_now.clear()
+            try:
+                await asyncio.wait_for(self.retry_now.wait(), timeout=backoff)
+                backoff = 5  # asked to retry now: start the backoff over
+            except asyncio.TimeoutError:
+                backoff = min(backoff * 2, 60)
 
     # -- scheduler: every tick (or when poked), make the sign match the plan
     async def schedule_loop(self) -> None:
@@ -464,6 +473,11 @@ def make_app(d: Daemon) -> web.Application:
     @routes.post("/api/resend")
     async def resend(_):
         d.shown_key = None
+        return ok()
+
+    @routes.post("/api/reconnect")
+    async def reconnect(_):
+        d.reconnect()  # no-op while connected: an attempt only happens after a drop
         return ok()
 
     # -- video -> animation

@@ -124,6 +124,7 @@
       <div class="row" style="margin-top:12px">
         <button id="btn-clear" class="primary" hidden>Back to schedule</button>
         <button id="btn-resend" class="ghost small" title="Upload the current message to the sign again">Resend to sign</button>
+        <button id="btn-reconnect" class="ghost small" hidden title="Try to reach the sign now instead of waiting for the next automatic retry">Reconnect now</button>
       </div>
     </div>
   </section>
@@ -291,6 +292,7 @@ function renderStatus() {
   dot.className = "dot " + (c === "connected" ? "ok" : c === "connecting" ? "warn" : "bad");
   txt.textContent = c === "connected" ? "Sign connected" : c === "connecting" ? "Connecting to sign…" : "Sign not reachable";
   $("conn").title = S.error || "";
+  $("btn-reconnect").hidden = c !== "disconnected";
 
   const w = S.want, p = w.preset === OFF ? null : presetById(w.preset);
   const src = previewSrc(p);
@@ -649,6 +651,7 @@ function renderAll() { renderStatus(); renderQuick(); renderCustom(); renderRule
 
 /* ---------- wiring ---------- */
 $("btn-clear").onclick = async () => { await api("DELETE", "/api/override"); renderStatus(); toast("Back to the schedule"); };
+$("btn-reconnect").onclick = async () => { await api("POST", "/api/reconnect"); toast("Trying to reach the sign…"); };
 $("btn-resend").onclick = async () => { await api("POST", "/api/resend"); renderStatus(); toast("Re-sending to sign"); };
 $("btn-add-rule").onclick = () => {
   rulesDraft.push({ days: [0, 1, 2, 3, 4], start: "09:00", end: "10:00", preset: S.presets[0]?.id ?? OFF, enabled: true });
