@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -224,6 +225,7 @@ class Daemon:
         self.sign = Sign(self.address or "", on_disconnect=self._disconnected)
         self.wake = asyncio.Event()
         self.disconnected = asyncio.Event()
+        self.lost_silently = False   # link died without a disconnect callback
         self.conn_state = "connecting"
         self.last_error: str | None = None
         self.shown_key: str | None = None    # what we last put on the sign
@@ -266,6 +268,15 @@ class Daemon:
             except Exception as e:  # noqa: BLE001
                 self.conn_state = "disconnected"
                 self.last_error = f"{type(e).__name__}: {e}"
+                if self.lost_silently:
+                    # After a silent drop, macOS can keep holding the link, so
+                    # the sign stops advertising and every retry fails with
+                    # "not found". Only ending the process releases it, so
+                    # restart in place (same PID, same terminal).
+                    log.warning("connect failed after a silent drop (%s); restarting signd",
+                                self.last_error)
+                    logging.shutdown()
+                    os.execv(sys.executable, [sys.executable, *sys.argv])
                 log.warning("connect failed: %s (retry in %ss)", self.last_error, backoff)
             try:
                 await self.sign.disconnect()
@@ -301,6 +312,7 @@ class Daemon:
             # forever. Treat it as a disconnect so the loop reconnects.
             if self.conn_state == "connected":
                 log.warning("sign connection lost without notice; reconnecting")
+                self.lost_silently = True
                 self._disconnected()
             return
         async with self.lock:

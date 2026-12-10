@@ -2,9 +2,21 @@
 
 ## Open
 
-(none)
+- 2026-12-10: Jeremy's sign changed from "Out" to "Please Knock" at the moment
+  Brian clicked "Please Knock" in his own app. Brian's log shows that his app
+  sent nothing after 10:52 (its link had died silently during sleep; see Fixed).
+  Unexplained. Jeremy may have changed his sign himself at that moment.
 
 ## Fixed
+
+- macOS sleep left the app stuck. While the Mac slept, the Bluetooth link to
+  the sign died without bleak's disconnect callback firing. The app kept
+  reporting "connected" and silently skipped every change. macOS also kept
+  holding the link, so the sign stopped advertising and reconnects failed with
+  "Device … was not found". Only quitting the app released it. Fixed 2026-12-10
+  in `signd.py`. The app now notices when it is no longer connected, and if the
+  next reconnect fails it restarts itself in place. Verified with a real
+  5–10 minute sleep: it restarted and reconnected 5 seconds later.
 
 - Kerning: "a" and "e" in "Teaching" ran together, and gaps between letters
   were uneven (1–4 columns) because outline fonts round unevenly at this size.
