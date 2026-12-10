@@ -101,6 +101,7 @@
   .vid-controls label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 14px; }
   #vid-preview { width: 496px; margin-bottom: 10px; }
   .is-image .vonly, .is-video .ionly { display: none; }
+  .is-image.is-anim .delay { display: flex; }   /* tall picture rendered as a pan */
   @media (max-width: 760px) { .vid-grid { grid-template-columns: 1fr; } #vid-preview { width: 100%; } }
   .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink);
            color: var(--card); padding: 8px 14px; border-radius: 8px; font-size: 14px; display: none; }
@@ -123,6 +124,7 @@
       <div class="row" style="margin-top:12px">
         <button id="btn-clear" class="primary" hidden>Back to schedule</button>
         <button id="btn-resend" class="ghost small" title="Upload the current message to the sign again">Resend to sign</button>
+        <button id="btn-reconnect" class="ghost small" hidden title="Try to reach the sign now instead of waiting for the next automatic retry">Reconnect now</button>
       </div>
     </div>
   </section>
@@ -168,13 +170,14 @@
             <option value="fill">Fill: crop to the strip</option>
             <option value="fit">Fit: whole picture, black bars</option>
             <option value="stretch">Stretch: squash to fit</option>
-            <option value="scroll" class="ionly">Full height: scroll if wider</option></select></label>
+            <option value="scroll" class="ionly">Full height: scroll if wider</option>
+            <option value="vscroll" class="ionly">Full width: scroll if taller</option></select></label>
           <label class="ionly">Motion<select id="vid-mode"></select></label>
           <label class="ionly">Background<select id="vid-bg">
             <option value="">Keep as is</option>
             <option value="1">Make black (LEDs off)</option></select></label>
           <label class="ionly">Dark parts become<select id="vid-ink"></select></label>
-          <label class="vonly">Frame delay<input type="number" id="vid-speed" min="1" max="65535"></label>
+          <label class="vonly delay">Frame delay<input type="number" id="vid-speed" min="1" max="65535"></label>
           <label>Brightness<input type="range" id="vid-bright" min="1" max="254" value="128"></label>
           <label class="inline"><input type="checkbox" id="vid-dither" checked> Dither (fake in-between shades)</label>
         </div>
@@ -295,6 +298,7 @@ function renderStatus() {
   dot.className = "dot " + (c === "connected" ? "ok" : c === "connecting" ? "warn" : "bad");
   txt.textContent = c === "connected" ? "Sign connected" : c === "connecting" ? "Connecting to sign…" : "Sign not reachable";
   $("conn").title = S.error || "";
+  $("btn-reconnect").hidden = c !== "disconnected";
 
   const w = S.want, p = w.preset === OFF ? null : presetById(w.preset);
   const src = previewSrc(p);
@@ -544,18 +548,21 @@ async function deleteMsg(i) {
 const vid = { upload: null, duration: 0, media: null, seq: 0, speedTouched: false, timer: null };
 const vnum = (id) => Number($(id).value);
 function vidOneOff() {
-  if (vid.kind === "image")
+  if (vid.kind === "image" && vid.renderKind !== "video")
     return { effect: "image", media: vid.media, mode: $("vid-mode").value, speed: 512, text: "",
              name: $("vid-name").value.trim() || "Picture", color: "white" };
   return { effect: "video", media: vid.media, speed: vnum("vid-speed") || 100, text: "",
-           name: $("vid-name").value.trim() || "Animation", color: "white", mode: "static" };
+           name: $("vid-name").value.trim() || (vid.kind === "image" ? "Picture" : "Animation"),
+           color: "white", mode: "static" };
 }
 function vidPaceSpeed() {  // keep real-time pace unless the delay was set by hand
   if (!vid.speedTouched) $("vid-speed").value = Math.max(1, Math.round((1000 * vnum("vid-length")) / Math.max(1, vnum("vid-frames"))));
 }
 function vidInfo(data) {
   const secs = Math.max(2, Math.round(data.bytes / 400));
-  const what = data.kind === "image" ? `${data.width} px wide` : `${data.frames} frames`;
+  const what = data.kind === "image" ? `${data.width} px wide`
+    : vid.kind === "image" ? `${data.height} px tall, panned in ${data.frames} frames`
+    : `${data.frames} frames`;
   $("vid-info").textContent = `${what} · ${(data.bytes / 1024).toFixed(1)} KB · about ${secs} s to send to the sign`;
 }
 function vidSchedule() { clearTimeout(vid.timer); vid.timer = setTimeout(vidRender, 450); }
@@ -573,7 +580,10 @@ async function vidRender() {
     const data = await r.json();
     if (seq !== vid.seq) return;             // a newer render superseded this one
     if (!r.ok) { $("vid-status").textContent = data.error; return; }
-    vid.media = data.media;
+    vid.media = data.media; vid.renderKind = data.kind;
+    const anim = vid.kind === "image" && data.kind === "video";
+    $("vid-editor").classList.toggle("is-anim", anim);
+    if (anim && !vid.speedTouched) $("vid-speed").value = 100;
     $("vid-preview").src = previewSrc(vidOneOff());
     vidInfo(data);
     $("vid-status").textContent = vid.kind === "image" ? vid.name : `${vid.name} · ${vid.duration.toFixed(1)} s long`;
@@ -583,7 +593,7 @@ async function vidRender() {
 $("vid-file").onchange = async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  vid.upload = vid.media = null; vid.name = file.name; vid.speedTouched = false;
+  vid.upload = vid.media = vid.renderKind = null; vid.name = file.name; vid.speedTouched = false;
   $("vid-editor").hidden = false;
   const url = URL.createObjectURL(file);
   const isPic = file.type.startsWith("image/") && file.type !== "image/gif";
@@ -600,7 +610,8 @@ $("vid-file").onchange = async (e) => {
   $("vid-editor").className = data.kind === "image" ? "is-image" : "is-video";
   if (data.kind === "image") {  // single-frame GIFs land here too: show them as a picture
     $("vid-player").hidden = true; $("vid-still").hidden = false; $("vid-still").src = url;
-    $("vid-fit").value = data.width / data.height > 3 ? "scroll" : "fit";
+    const ratio = data.width / data.height;
+    $("vid-fit").value = ratio > 3 ? "scroll" : ratio < 1 ? "vscroll" : "fit";
     $("vid-mode").replaceChildren(...S.options.modes.map((m) => el("option", { value: m, selected: m === "auto" }, modeLabel(m))));
     // flat artwork looks best undithered; light backgrounds read better as black + lit ink
     $("vid-dither").checked = false;
@@ -609,7 +620,7 @@ $("vid-file").onchange = async (e) => {
       ...S.options.colors.map((c) => el("option", { value: c, selected: data.light_background && c === "white" }, c)));
   } else {
     $("vid-dither").checked = true;
-    if ($("vid-fit").value === "scroll") $("vid-fit").value = "fill";
+    if (["scroll", "vscroll"].includes($("vid-fit").value)) $("vid-fit").value = "fill";
   }
   $("vid-start").value = 0;
   $("vid-length").value = Math.min(3, vid.duration).toFixed(1);
@@ -650,6 +661,7 @@ function renderAll() { renderStatus(); renderQuick(); renderCustom(); renderRule
 
 /* ---------- wiring ---------- */
 $("btn-clear").onclick = async () => { await api("DELETE", "/api/override"); renderStatus(); toast("Back to the schedule"); };
+$("btn-reconnect").onclick = async () => { await api("POST", "/api/reconnect"); toast("Trying to reach the sign…"); };
 $("btn-resend").onclick = async () => { await api("POST", "/api/resend"); renderStatus(); toast("Re-sending to sign"); };
 $("btn-add-rule").onclick = () => {
   rulesDraft.push({ days: [0, 1, 2, 3, 4], start: "09:00", end: "10:00", preset: S.presets[0]?.id ?? OFF, enabled: true });

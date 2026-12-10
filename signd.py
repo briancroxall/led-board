@@ -225,6 +225,7 @@ class Daemon:
         self.sign = Sign(self.address or "", on_disconnect=self._disconnected)
         self.wake = asyncio.Event()
         self.disconnected = asyncio.Event()
+        self.retry_now = asyncio.Event()     # set to skip the reconnect backoff wait
         self.lost_silently = False   # link died without a disconnect callback
         self.conn_state = "connecting"
         self.last_error: str | None = None
@@ -242,6 +243,10 @@ class Daemon:
 
     def kick(self) -> None:
         self.wake.set()
+
+    def reconnect(self) -> None:
+        """Skip the remaining backoff wait and try to connect right away."""
+        self.retry_now.set()
 
     # -- connection: keep it up forever (this also locks other phones out)
     async def connection_loop(self) -> None:
@@ -282,8 +287,12 @@ class Daemon:
                 await self.sign.disconnect()
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+            self.retry_now.clear()
+            try:
+                await asyncio.wait_for(self.retry_now.wait(), timeout=backoff)
+                backoff = 5  # asked to retry now: start the backoff over
+            except asyncio.TimeoutError:
+                backoff = min(backoff * 2, 60)
 
     # -- scheduler: every tick (or when poked), make the sign match the plan
     async def schedule_loop(self) -> None:
@@ -494,6 +503,11 @@ def make_app(d: Daemon) -> web.Application:
         d.shown_key = None
         return ok()
 
+    @routes.post("/api/reconnect")
+    async def reconnect(_):
+        d.reconnect()  # no-op while connected: an attempt only happens after a drop
+        return ok()
+
     # -- video -> animation
     @routes.post("/api/video/upload")
     async def video_upload(req):
@@ -546,6 +560,12 @@ def make_app(d: Daemon) -> web.Application:
                                           bool(b.get("remove_bg")), COLORS[ink] if ink else None)
             mid = video.new_id()
             MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+            if img.height > HEIGHT:  # full-width picture taller than the panel: pan it
+                frames = video.vertical_scroll_frames(img)
+                await asyncio.to_thread(video.save_frames, frames, media_path(mid))
+                return web.json_response({"media": mid, "kind": "video", "frames": len(frames),
+                                          "width": WIDTH, "height": img.height,
+                                          "bytes": 27 + len(frames) * WIDTH * HEIGHT * 3 // 8})
             await asyncio.to_thread(img.save, media_path(mid))
             return web.json_response({"media": mid, "kind": "image", "frames": 1, "width": img.width,
                                       "bytes": 107 + img.width * HEIGHT * 3 // 8})

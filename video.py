@@ -19,7 +19,9 @@ from ledsign import HEIGHT, WIDTH
 
 MAX_FRAMES = 120          # sign frame count is a single byte; keep uploads sane
 FITS = ("fit", "fill", "stretch")
-STILL_FITS = (*FITS, "scroll")   # scroll = full height, keep aspect
+STILL_FITS = (*FITS, "scroll", "vscroll")  # scroll: full height; vscroll: full width
+MAX_STILL_HEIGHT = 1024           # rows, for full-width vertical scrolling
+VSCROLL_MAX_SLIDES = 60           # cap on frames (keeps send time to ~1.5 min)
 MAX_STILL_WIDTH = 1024            # columns; ~6 KB, ~15 s to send
 ID_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -76,13 +78,14 @@ def extract(path: Path, start: float, length: float, frames: int, fit: str) -> l
     return result
 
 
-def quantize(raw: bytes, threshold: int, dither: bool, width: int = WIDTH) -> Image.Image:
+def quantize(raw: bytes, threshold: int, dither: bool, width: int = WIDTH,
+             height: int = HEIGHT) -> Image.Image:
     """Reduce to on/off per channel. `threshold` shifts the cut-off (lower = brighter)."""
     bias = 128 - threshold
-    img = Image.new("RGB", (width, HEIGHT))
+    img = Image.new("RGB", (width, height))
     px = img.load()
     i = 0
-    for y in range(HEIGHT):
+    for y in range(height):
         for x in range(width):
             if dither:
                 cut = (BAYER4[y % 4][x % 4] + 0.5) * 16  # 8..248
@@ -141,20 +144,25 @@ def render_still(path: Path, fit: str, threshold: int, dither: bool,
         im = im.resize((w, HEIGHT), lz)
         if w < WIDTH:
             im = ImageOps.pad(im, (WIDTH, HEIGHT), lz, color=(0, 0, 0))
+    elif fit == "vscroll":
+        h = max(1, min(MAX_STILL_HEIGHT, round(im.height * WIDTH / im.width)))
+        im = im.resize((WIDTH, h), lz)
+        if h < HEIGHT:
+            im = ImageOps.pad(im, (WIDTH, HEIGHT), lz, color=bg or (0, 0, 0))
     elif fit == "stretch":
         im = im.resize((WIDTH, HEIGHT), lz)
     elif fit == "fill":
         im = ImageOps.fit(im, (WIDTH, HEIGHT), lz)
     else:
         im = ImageOps.pad(im, (WIDTH, HEIGHT), lz, color=bg or (0, 0, 0))
-    out = quantize(im.tobytes(), threshold, dither, im.width)
+    out = quantize(im.tobytes(), threshold, dither, im.width, im.height)
     if bg is None:
         return out
     # Background test on the scaled picture: blended edge pixels count as
     # content, which slightly thickens thin lettering (helps at 16 px).
     tol2 = 60 ** 2
     src_px, out_px = im.load(), out.load()
-    for y in range(HEIGHT):
+    for y in range(im.height):
         for x in range(im.width):
             p = src_px[x, y]
             is_bg = sum((p[i] - bg[i]) ** 2 for i in range(3)) < tol2
@@ -163,6 +171,18 @@ def render_still(path: Path, fit: str, threshold: int, dither: bool,
             elif not is_bg and ink and out_px[x, y] == (0, 0, 0):
                 out_px[x, y] = ink
     return out
+
+
+def vertical_scroll_frames(img: Image.Image) -> list[Image.Image]:
+    """Scroll a 96-wide, taller-than-16 picture up through the panel: it enters
+    from below the bottom edge and leaves entirely off the top. The sign then
+    loops back to the start, which is blank, so there's a clean gap each pass."""
+    canvas = Image.new("RGB", (WIDTH, img.height + 2 * HEIGHT))
+    canvas.paste(img, (0, HEIGHT))
+    travel = img.height + HEIGHT          # window y: 0 (all blank) .. travel (all blank)
+    step = max(1, -(-travel // VSCROLL_MAX_SLIDES))  # ceil division
+    # stop one step short of the final blank window: frame 0 is already blank
+    return [canvas.crop((0, y, WIDTH, y + HEIGHT)) for y in range(0, travel, step)]
 
 
 def render(path: Path, start: float, length: float, frames: int, fit: str,
